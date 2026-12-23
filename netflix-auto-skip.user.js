@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Netflix 자동 건너뛰기 (Netflix Auto Skip)
-// @namespace    https://github.com/local/netflix-auto-skip
-// @version      1.1.0
-// @description  넷플릭스에서 오프닝/줄거리 건너뛰기, 다음 에피소드, "아직 시청 중이신가요?" 계속하기를 자동으로 눌러줍니다. Auto-clicks Skip Intro, Skip Recap, Next Episode (seamless) and the "Are you still watching?" Continue button on netflix.com.
-// @author       you
+// @namespace    https://github.com/jkeloper/skiip
+// @version      1.2.1
+// @description  넷플릭스와 티빙에서 오프닝 건너뛰기, 다음 에피소드를 자동으로 눌러줍니다. 넷플릭스에서는 줄거리 건너뛰기와 "아직 시청 중이신가요?" 계속하기도 누릅니다. Auto-clicks Skip Intro and Next Episode on netflix.com and tving.com, plus Skip Recap and the "Are you still watching?" Continue button on Netflix.
+// @author       jkeloper
 // @match        *://*.netflix.com/*
+// @match        *://www.tving.com/*
 // @run-at       document-idle
 // @grant        none
 // @noframes
@@ -24,13 +25,13 @@
    * ========================================================================= */
   const CONFIG = {
     skipIntro: true,      // 오프닝 건너뛰기 (Skip Intro)
-    skipRecap: true,      // 줄거리 건너뛰기 (Skip Recap / Preplay)
-    nextEpisode: true,    // 다음 에피소드 자동 재생 (Next Episode seamless)
-    stillWatching: true   // "아직 시청 중이신가요?" 계속하기 (Are you still watching? Continue)
+    skipRecap: true,      // 줄거리 건너뛰기 (Skip Recap / Preplay) — 넷플릭스만
+    nextEpisode: true,    // 다음 에피소드 자동 재생 (Next Episode seamless) — 티빙은 다음 시즌 포함
+    stillWatching: true   // "아직 시청 중이신가요?" 계속하기 (Are you still watching? Continue) — 넷플릭스만
   };
 
   /* DEBUG=true 로 두면 콘솔에 매치된 후보 버튼을 출력합니다.
-   * 넷플릭스가 셀렉터를 바꿔서 동작이 멈추면 이 모드로 새 셀렉터를 직접 찾을 수 있습니다.
+   * 사이트가 셀렉터를 바꿔서 동작이 멈추면 이 모드로 새 셀렉터(티빙은 새 문구)를 직접 찾을 수 있습니다.
    * (Logs matched candidates so you can rediscover changed selectors.) */
   const DEBUG = false;
 
@@ -45,9 +46,20 @@
   /* 전역 on/off (Alt+Shift+N 로 토글, localStorage 에 저장). */
   let masterEnabled = readEnabled();
 
-  /* 액션별 마지막 클릭 시각 — 짧은 시간 내 연타를 막는 유일한 디듀프 수단.
-   * (요소 단위 영구 차단은 재사용되는 노드를 영원히 못 누르게 하므로 쓰지 않음.) */
+  /* 액션별 마지막 클릭 시각 — 짧은 시간 내 연타를 막는다.
+   * (요소 단위 영구 차단은 재사용되는 노드를 영원히 못 누르게 하므로 쓰지 않음.
+   *  예외는 oncePerPage 액션 — 아래 firstSeen.) */
   const lastFiredAt = Object.create(null);
+
+  /* oncePerPage 액션의 버튼이 이미 눌린 화면('액션 키 + 경로'). 시청자가 직접 누른 것도 센다. */
+  const pressedPages = new Set();
+
+  /* oncePerPage 액션의 버튼을 처음 본 화면과 시각.
+   * 다음 화로 넘어갈 때는 주소가 먼저 바뀌고 재생 위치는 조금 뒤에 0 으로 돌아간다. 그 사이에는 이전 화의
+   * 버튼이 남아 있거나 새 화의 버튼이 잠깐 그려질 수 있고, 그걸 누르면 한 화를 통째로 건너뛴다.
+   * 그래서 처음 본 화면에서 SETTLE_MS 넘게 떠 있는 버튼만 누른다. */
+  const firstSeen = new WeakMap();
+  const SETTLE_MS = 1000; // 티빙에서 잰 그 사이는 12~14ms (2026-12-23, 6회). 느린 기기를 생각해 넉넉히 잡음.
 
   /* 요소 단위 재클릭 방지 — 액션 키 쿨다운만으로는 인트로/리캡이 같은 제네릭
    * 버튼(.watch-video--skip-content-button)을 서로 다른 액션 명의로 연속 클릭하는
@@ -57,7 +69,7 @@
   const ELEMENT_COOLDOWN_MS = 3000;
 
   /* =========================================================================
-   * 진단 버퍼 — '다음 화로 넘어감'의 범인이 우리 스크립트인지 넷플릭스 자체
+   * 진단 버퍼 — '다음 화로 넘어감'의 범인이 우리 스크립트인지 사이트 자체
    * 자동재생인지 한 줄로 판정하기 위한 항상-켜짐 로그. (DEBUG와 별개)
    * 클릭과 에피소드 전환만 기록하므로 노이즈가 거의 없음. SPA 전환에서도 유지됨.
    * 콘솔에서  window.__nfAutoSkip.dump()  로 확인.
@@ -90,7 +102,7 @@
    * 한국어 라벨은 넷플릭스 공식 표기 기준: "오프닝 건너뛰기" / "줄거리 건너뛰기".
    * ('인트로 건너뛰기', '요약 건너뛰기' 등은 잘못된 표기이므로 사용하지 않음.)
    * ========================================================================= */
-  const ACTIONS = [
+  const NETFLIX_ACTIONS = [
     {
       key: 'skipIntro',
       label: '⏭ 오프닝 건너뛰기',
@@ -157,13 +169,53 @@
     }
   ];
 
+  /* 티빙 — 클래스 이름 끝의 해시(__ZtC6f 등)는 배포마다 바뀔 수 있어 앞부분만 본다.
+   * (2026-12-23 웹 플레이어 기준. 줄거리 건너뛰기 버튼과 시청 확인 팝업은 없다.) */
+  const TVING_ACTIONS = [
+    {
+      key: 'skipIntro',
+      label: '⏭ 오프닝 건너뛰기',
+      selectors: ['[class*="PcSkipOpeningButton_overlayButton"] button'],
+      textKeywords: ['오프닝 건너뛰기']
+    },
+    {
+      key: 'nextEpisode',
+      label: '⏭ 다음 에피소드 자동 클릭',
+      /* 엔딩 크레딧에 뜨는 카드만 누른다. 카드 안에는 재생 버튼과 닫기 버튼이 나란히 있다.
+       * 컨트롤바의 다음 화 버튼(PcNextEpisodeButton_)은 재생 내내 떠 있으므로 넣지 않는다. */
+      selectors: [
+        '[class*="PcContinueNextEpisodeButton_episode"] > button:not([class*="btn__close"])',
+        '[class*="PcNextSeasonButton_episode"] > button:not([class*="btn__close"])'
+      ],
+      textKeywords: ['다음 에피소드 재생', '다음 시즌 재생'],
+      // 이동이 느리거나 이용권 안내가 뜨면 카드가 그대로 남는다. 같은 화에서 또 누르지 않는다.
+      oncePerPage: true
+    }
+  ];
+
+  /* 지금 열린 사이트. */
+  const SITE = location.hostname === 'www.tving.com' ? {
+    name: '티빙',
+    watchPath: '/player/',
+    autoplaySetting: '에피소드 목록의 "연속재생"',
+    actions: TVING_ACTIONS,
+    /* 티빙은 마우스가 멈추면(약 8초) 버튼을 DOM 에 둔 채 투명하게만 만든다.
+     * 누를 때가 아닌 버튼은 DOM 에 아예 없으므로, 투명해도 누른다. */
+    clickTransparent: true
+  } : {
+    name: '넷플릭스',
+    watchPath: '/watch',
+    autoplaySetting: '계정 설정',
+    actions: NETFLIX_ACTIONS
+  };
+
   /* =========================================================================
    * 유틸리티 (Utilities)
    * ========================================================================= */
 
-  /** 현재 시청 화면(/watch)인지 — 브라우즈/프로필 페이지의 'Continue' 류 오클릭 방지. */
+  /** 현재 시청 화면인지 — 브라우즈/프로필 페이지의 'Continue' 류 오클릭 방지. */
   function onWatchPage() {
-    return location.pathname.indexOf('/watch') === 0;
+    return location.pathname.indexOf(SITE.watchPath) === 0;
   }
 
   function readEnabled() {
@@ -182,6 +234,7 @@
   /**
    * 요소가 실제로 보이는지 검사.
    * 0 크기 거부 + 조상까지 포함한 가시성/투명도 검사(checkVisibility).
+   * (투명한 버튼도 누르는 사이트에서는 투명도를 검사하지 않는다 — SITE.clickTransparent)
    */
   function isVisible(el) {
     if (!el || !(el instanceof Element)) return false;
@@ -192,7 +245,7 @@
     if (typeof el.checkVisibility === 'function') {
       try {
         return el.checkVisibility({
-          opacityProperty: true,
+          opacityProperty: !SITE.clickTransparent,
           visibilityProperty: true,
           contentVisibilityAuto: true
         });
@@ -243,8 +296,15 @@
     return (Date.now() - (lastFiredAt[key] || 0)) >= COOLDOWN_MS;
   }
 
+  /** 지금 화면에 자리 잡은 버튼인지 — 처음 본 화면 그대로이고 SETTLE_MS 넘게 떠 있었는지. */
+  function settledHere(el, page) {
+    if (!firstSeen.has(el)) firstSeen.set(el, { page: page, at: Date.now() });
+    const seen = firstSeen.get(el);
+    return seen.page === page && (Date.now() - seen.at) >= SETTLE_MS;
+  }
+
   /**
-   * 클릭. 넷플릭스 버튼은 실제 <button> 이라 native click() 으로 React 핸들러가 발화함.
+   * 클릭. 두 사이트 모두 실제 <button> 이라 native click() 으로 React 핸들러가 발화함.
    * 중복 발화(이중 클릭)를 막기 위해 합성 이벤트를 추가로 쏘지 않음.
    */
   function safeClick(el) {
@@ -338,7 +398,7 @@
 
   /* =========================================================================
    * DEBUG 진단 — 셀렉터가 깨져 아무것도 매치되지 않는 상황에서도 사용자가
-   * 새 셀렉터를 찾을 수 있도록, /watch 화면의 '보이는' 클릭 후보를 콘솔에 덤프.
+   * 새 셀렉터를 찾을 수 있도록, 시청 화면의 '보이는' 클릭 후보를 콘솔에 덤프.
    * 후보 구성이 바뀔 때만 출력해 스팸을 막는다. (기존 DEBUG 로그는 '매치 성공'
    * 시에만 찍혀, 정작 셀렉터가 깨진 순간엔 아무 로그도 안 나오던 문제를 보완.)
    * ========================================================================= */
@@ -350,7 +410,7 @@
     if (sig === lastDebugSig) return; // 구성이 그대로면 재출력하지 않음
     lastDebugSig = sig;
     if (!visible.length) return;
-    console.log('[NF-AutoSkip][DEBUG] /watch 화면의 보이는 클릭 후보 ' +
+    console.log('[NF-AutoSkip][DEBUG] 시청 화면의 보이는 클릭 후보 ' +
       visible.length + '개 — 새 셀렉터 조사용 (data-uia / aria-label / text):');
     visible.forEach(function (el) { console.log('  •', describeEl(el), el); });
   }
@@ -367,14 +427,18 @@
     // 같은 스캔 패스에서 한 요소가 두 액션에 의해 중복 클릭되는 것을 방지.
     const firedThisPass = new Set();
 
-    for (const action of ACTIONS) {
+    for (const action of SITE.actions) {
       if (!CONFIG[action.key]) continue;
-      if (!offCooldown(action.key)) continue;
 
       let target = null;
       try { target = findTarget(action, firedThisPass); }
       catch (e) { if (DEBUG) console.warn('[NF-AutoSkip] findTarget 오류:', action.key, e); continue; }
       if (!target) continue;
+
+      // settledHere 를 가장 먼저 부른다: 지금 누르지 않을 버튼도 '처음 본 화면'을 남겨야 주소가 바뀐 뒤 막힌다.
+      const page = action.key + location.pathname;
+      if (action.oncePerPage && (!settledHere(target, page) || pressedPages.has(page))) continue;
+      if (!offCooldown(action.key)) continue;
 
       // 다른 액션이 방금 누른 바로 그 노드면(예: 페이드아웃 중 잔존한 스킵 버튼)
       // 재클릭하지 않는다. 액션 키 쿨다운과 별개인 요소 단위 가드.
@@ -426,12 +490,20 @@
   // 뒤로/앞으로 내비게이션 시 즉시 한 번 더.
   window.addEventListener('popstate', scheduleScan);
 
+  /* oncePerPage 버튼이 눌린 화면을 기록한다. SETTLE_MS 를 기다리는 사이 시청자가 먼저 누를 수 있으므로,
+   * 누가 눌렀든 클릭 이벤트로 센다. */
+  document.addEventListener('click', function (e) {
+    for (let el = e.target; el; el = el.parentElement) {
+      if (firstSeen.has(el)) pressedPages.add(firstSeen.get(el).page);
+    }
+  }, true);
+
   /* =========================================================================
    * 진단: 에피소드 전환 감지 → '원인' 자동 판정.
-   * /watch/{id} 경로가 바뀌면 = 다음 화로 넘어간 것. 그 직전에 우리가
+   * 시청 화면의 경로가 바뀌면 = 다음 화로 넘어간 것. 그 직전에 우리가
    * nextEpisode 를 클릭했는지로 범인을 가린다.
    *   - 직전 4초 내 우리 클릭 있음  → 우리 스크립트 탓
-   *   - 없음                        → 넷플릭스 자체 자동재생(또는 사용자)
+   *   - 없음                        → 사이트 자체 자동재생(또는 사용자)
    * ========================================================================= */
   let lastPath = location.pathname;
   function checkEpisodeChange() {
@@ -440,7 +512,7 @@
     const sinceNext = Date.now() - (lastFiredAt.nextEpisode || 0);
     const cause = sinceNext < 4000
       ? '⚠️ 우리 스크립트 (nextEpisode 클릭 ' + sinceNext + 'ms 전)'
-      : '✅ 우리 아님 — 넷플릭스 자체 자동재생 또는 사용자 조작';
+      : '✅ 우리 아님 — ' + SITE.name + ' 자체 자동재생 또는 사용자 조작';
     record('EPISODE-CHANGE', lastPath + ' → ' + cur + '   원인: ' + cause);
     lastPath = cur;
   }
@@ -449,7 +521,7 @@
 
   /* 콘솔에서 사후 확인용. (예: window.__nfAutoSkip.dump()) */
   window.__nfAutoSkip = {
-    version: '1.1.0',
+    version: '1.2.1',
     get enabled() { return masterEnabled; },
     config: CONFIG,
     log: diag,
@@ -485,10 +557,10 @@
   startObserving();
   scan(); // 초기 1회 스캔
   // 진단 안내는 항상 출력(DEBUG 무관) — '다음 화 넘어감' 원인 추적용.
-  console.log('%c[NF-AutoSkip] v1.1.0 로드됨.', 'font-weight:bold',
+  console.log('%c[NF-AutoSkip] v1.2.1 로드됨.', 'font-weight:bold',
     '\n  다음 화로 넘어간 뒤 콘솔에서  window.__nfAutoSkip.dump()  실행 →' +
     '\n  EPISODE-CHANGE 행의 "원인"을 보세요.' +
-    '\n  · "⚠️ 우리 스크립트" = 이 스크립트가 누른 것 (감지 로직 수정 필요)' +
-    '\n  · "✅ 우리 아님"     = 넷플릭스 자체 자동재생 (계정 설정에서 끄세요)');
+    '\n  · "⚠️ 우리 스크립트" = 이 스크립트가 누른 것 (크레딧에서 넘어갔다면 정상, 재생 도중이면 잘못 누른 것)' +
+    '\n  · "✅ 우리 아님"     = ' + SITE.name + ' 자체 자동재생 (' + SITE.autoplaySetting + '에서 끄세요)');
   if (DEBUG) console.log('[NF-AutoSkip] 마스터:', masterEnabled, 'CONFIG:', CONFIG);
 })();

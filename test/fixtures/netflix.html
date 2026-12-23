@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<!-- 넷플릭스 시청 화면 모형. 실제 화면을 조사한 것이 아니라, 스크립트가 원래 기대하던 버튼 속성을 고정해 두는 용도다. -->
+<head>
+  <meta charset="utf-8">
+  <title>Netflix</title>
+</head>
+<body>
+  <button data-uia="control-next" data-name="control-next" aria-label="다음 에피소드">다음 에피소드</button>
+  <div id="slot"></div>
+  <script>
+    const clicks = [];
+    const sim = { clicks, show(html) { slot.innerHTML = html; } };
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-name]');
+      if (!el) return;
+      clicks.push(el.dataset.name);
+      if (!('sticky' in el.dataset)) el.remove();
+    });
+  </script>
+</body>
+</html>

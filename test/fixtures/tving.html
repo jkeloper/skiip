@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko-KR">
+<!--
+  티빙 웹 플레이어 모형. 2026-12-23 에 확인한 버튼 구조, 클래스 이름, 문구, 표시 조건에 맞춰 새로 만들었다.
+  티빙의 자바스크립트, 이미지, 영상은 들어 있지 않다.
+  - 오프닝 버튼: 재생 시간이 오프닝 구간 안일 때만 DOM 에 있다.
+  - 다음 화 / 다음 시즌 버튼: 재생 시간이 엔딩 크레딧 시작을 지났을 때만 DOM 에 있다.
+  - 마우스가 멈추면 위 버튼을 감싼 상자만 opacity 0 이 된다(버튼은 DOM 에 남는다).
+  - 컨트롤바의 다음 화 버튼은 재생 내내 있고, 글자가 없다(글자는 옆의 미리보기 상자에 있다).
+  - 다음 화로 넘어갈 때 주소가 먼저 바뀌고, 그 뒤에 화면이 0초로 돌아간다. 그 사이에는 이전 버튼이 남아 있다.
+    새 화의 버튼이 이전 재생 위치로 잠깐 그려지는 것까지는 확인하지 못했지만, 나쁜 쪽으로 가정해 그려지게 했다.
+  - 광고 건너뛰기 버튼은 실제로는 광고 중에만 있다. 여기서는 누르지 않는 것을 확인하려고 항상 띄운다.
+-->
+<head>
+  <meta charset="utf-8">
+  <title>TVING</title>
+  <style>
+    .absolute { position: absolute }
+    .bottom-24 { bottom: 8rem }
+    .w-full { width: 100% }
+    .opacity-0 { opacity: 0 }
+    .pointer-events-none { pointer-events: none }
+  </style>
+</head>
+<body>
+  <main id="page"></main>
+  <script>
+    const EPISODES = {
+      E1: { opening: [0, 90], credits: 3400, next: 'E2' },
+      E2: { opening: [120, 210], credits: 3400, next: 'E3' },
+      E3: { credits: 3400, nextSeason: 'E101' },
+      E9: { credits: 3400, nextSeason: 'E901', needsPurchase: true }
+    };
+    const PLAYER = `
+      <div class="cjp-root pp">
+        <div class="cjp__ui-control">
+          <div class="PcNextEpisodeButton_wrap__O1skZ">
+            <div class="PcNextEpisodeButton_episode__rEJRU">
+              <div class="break-keep">다음 에피소드</div><div class="font-normal">2화</div>
+            </div>
+            <button type="button" data-name="control-next"><svg width="28" height="28"></svg></button>
+          </div>
+        </div>
+        <button type="button" data-name="skip-ad" class="ad-skip-btn">광고 건너뛰기</button>
+        <div id="overlay"></div>
+      </div>`;
+    const card = (component, title, label) => `
+      <div class="${component}_wrap__x1">
+        <div class="${component}_episode__x2">
+          <button type="button" data-name="go"><div><p>${title}</p><p class="${component}_episodeDescription__x3">${label}</p></div></button>
+          <button type="button" data-name="close" class="${component}_btn__close__x4"><svg width="28" height="28"></svg></button>
+        </div>
+      </div>`;
+    const OVERLAYS = {
+      opening: `<div class=" PcSkipOpeningButton_overlayButton__ZtC6f"><button type="button" data-name="skip-opening">오프닝 건너뛰기</button></div>`,
+      next: card('PcContinueNextEpisodeButton', '2화', '다음 에피소드 재생'),
+      nextSeason: card('PcNextSeasonButton', '시즌 2', '다음 시즌 재생')
+    };
+
+    const clicks = [];
+    const sim = {
+      time: 0, idle: false, showing: null, navigationMs: 0, settleMs: 0, overlays: OVERLAYS, clicks,
+      get code() { return location.pathname.split('/')[2]; },
+
+      /** 재생 위치를 옮긴다. idle 이면 마우스를 안 움직여 버튼 상자가 투명해진 상태. */
+      play(time, { idle = false } = {}) { this.time = time; this.idle = idle; this.render(); },
+
+      /** 새로고침 없는 이동(티빙은 SPA). 주소가 바뀌고 settleMs 뒤에 새 화가 0초에서 시작한다. */
+      go(path) { history.pushState({}, '', path); this.arrive(); },
+      arrive() {
+        if (location.pathname.startsWith('/player/') && document.getElementById('overlay')) this.render();
+        setTimeout(() => { this.time = 0; this.showing = null; this.mount(); }, this.settleMs);
+      },
+
+      mount() {
+        const onPlayer = location.pathname.startsWith('/player/');
+        page.innerHTML = onPlayer ? PLAYER : '<a href="#faq" data-name="faq">오프닝 건너뛰기 버튼이 안 보여요</a> <a href="#faq" data-name="faq">다음 에피소드 재생이 안 돼요</a>';
+        if (onPlayer) this.render();
+      },
+
+      render() {
+        const ep = EPISODES[this.code] || {};
+        const inOpening = ep.opening && this.time > 0 && this.time >= ep.opening[0] && this.time < ep.opening[1];
+        const inCredits = ep.credits && this.time > ep.credits;
+        const showing = inOpening ? 'opening' : inCredits && ep.next ? 'next' : inCredits && ep.nextSeason ? 'nextSeason' : null;
+        const box = document.getElementById('overlay');
+        box.className = 'absolute bottom-24 w-full ' + (this.idle ? 'pointer-events-none opacity-0' : 'opacity-100');
+        if (showing !== this.showing) { this.showing = showing; box.innerHTML = showing ? this.overlays[showing] : ''; }
+      }
+    };
+
+    page.addEventListener('click', (e) => {
+      e.stopPropagation(); // 티빙이 클릭을 여기서 멈추는지는 확인하지 못했지만, 나쁜 쪽으로 가정한다
+      const el = e.target.closest('[data-name]');
+      if (!el) return;
+      const name = el.dataset.name;
+      const ep = EPISODES[sim.code];
+      clicks.push(name === 'go' ? sim.showing + '@' + sim.code : name);
+      if (name === 'skip-opening') { sim.time = ep.opening[1]; sim.render(); }
+      if (name === 'go' && !ep.needsPurchase) setTimeout(() => sim.go('/player/' + (ep.next || ep.nextSeason)), sim.navigationMs);
+      if (name === 'control-next') sim.go('/player/' + ep.next);
+    });
+
+    window.addEventListener('popstate', () => sim.arrive());
+
+    sim.mount();
+  </script>
+</body>
+</html>
